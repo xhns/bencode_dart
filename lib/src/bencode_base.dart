@@ -28,11 +28,20 @@ class _Encode {
     Uint8List result;
 
     _encode(buffers, _data);
-    result =
-        Uint8List.fromList(buffers.fold<List<int>>([], (previousValue, buffer) {
-      previousValue.addAll(buffer);
-      return previousValue;
-    }));
+    // Sum chunk lengths once, allocate a single Uint8List, then setRange each
+    // chunk at the running offset (avoids the intermediate growable List<int>
+    // plus the extra Uint8List.fromList copy).
+    var total = 0;
+    for (var i = 0; i < buffers.length; i++) {
+      total += buffers[i].length;
+    }
+    result = Uint8List(total);
+    var offset = 0;
+    for (var i = 0; i < buffers.length; i++) {
+      final chunk = buffers[i];
+      result.setRange(offset, offset + chunk.length, chunk);
+      offset += chunk.length;
+    }
     bytes = result.length;
 
     if (_buffer is Uint8List) {
@@ -93,12 +102,25 @@ class _Encode {
     // protocol. So: when all code units fit in a byte they are written
     // verbatim; genuine Unicode text (any code unit > 0xFF) is UTF-8 encoded so
     // it is not truncated. For full control over the bytes pass a `Uint8List`.
-    final isByteString = data.codeUnits.every((u) => u <= 0xFF);
-    final bytes = isByteString
-        ? Uint8List.fromList(data.codeUnits)
-        : Uint8List.fromList(utf8.encode(data));
-    buffers.add(Uint8List.fromList(utf8.encode('${bytes.length}:')));
-    buffers.add(bytes);
+    // Single pass: write each code unit straight into a byte buffer; the
+    // moment a code unit exceeds 0xFF we have genuine Unicode text, so bail to
+    // a full UTF-8 encode (which counts/expands bytes correctly). The common
+    // case (byte-container Strings: infohashes, node ids, tokens) never touches
+    // utf8 and avoids materializing `data.codeUnits` twice.
+    final len = data.length;
+    final bytes = Uint8List(len);
+    var isByteString = true;
+    for (var i = 0; i < len; i++) {
+      final u = data.codeUnitAt(i);
+      if (u > 0xFF) {
+        isByteString = false;
+        break;
+      }
+      bytes[i] = u;
+    }
+    final out = isByteString ? bytes : Uint8List.fromList(utf8.encode(data));
+    buffers.add(Uint8List.fromList(utf8.encode('${out.length}:')));
+    buffers.add(out);
   }
 
   void number(buffers, data) {
@@ -159,15 +181,26 @@ class _Decode {
   static const int listStart = 0x6C; // 'l'
   static const int endOfType = 0x65; // 'e'
 
+  /// Recursion depth guard: bencode is rarely deeply nested; this caps
+  /// pathological / malicious inputs (deeply nested lists/dicts) from blowing
+  /// the stack.
+  static const int _maxDepth = 1000;
+
   int _position = 0;
+  int _depth = 0;
   String? _stringEncoding;
-  Uint8List? _data;
+  final Uint8List? _data;
+
+  /// Inclusive start / exclusive end offsets into [_data]. Instead of copying
+  /// the requested range up front we index into the original buffer directly.
+  late final int _start;
+  late final int _end;
 
   _Decode(this._data, {int? start, int? end, String? stringEncoding}) {
     _stringEncoding = stringEncoding?.toLowerCase();
-    if (end != null && start != null && _data != null) {
-      _data = _data!.sublist(start, end);
-    }
+    _start = (_data != null && start != null) ? start : 0;
+    _end = (_data != null && end != null) ? end : (_data?.length ?? 0);
+    _position = _start;
   }
 
   int getIntFromBuffer(Uint8List buffer, int start, int end) {
@@ -205,7 +238,7 @@ class _Decode {
   }
 
   dynamic next() {
-    if (_data == null || _data!.isEmpty) return null;
+    if (_data == null || _end <= _start) return null;
     switch (_data![_position]) {
       case dictionaryStart:
         return dictionary();
@@ -220,7 +253,7 @@ class _Decode {
 
   int find(chr) {
     var i = _position;
-    var c = _data!.length;
+    var c = _end;
     var d = _data!;
 
     while (i < c) {
@@ -232,6 +265,9 @@ class _Decode {
   }
 
   Map<String, dynamic> dictionary() {
+    if (++_depth > _maxDepth) {
+      throw Exception('Invalid data: nesting depth exceeds $_maxDepth');
+    }
     _position++;
 
     var dict = <String, dynamic>{};
@@ -252,11 +288,15 @@ class _Decode {
     }
 
     _position++;
+    _depth--;
 
     return dict;
   }
 
   List list() {
+    if (++_depth > _maxDepth) {
+      throw Exception('Invalid data: nesting depth exceeds $_maxDepth');
+    }
     _position++;
 
     var lst = [];
@@ -266,6 +306,7 @@ class _Decode {
     }
 
     _position++;
+    _depth--;
 
     return lst;
   }
@@ -285,7 +326,12 @@ class _Decode {
     var end = ++sep + length;
 
     _position = end;
-    var sublist = _data!.sublist(sep, end);
+    // Zero-copy view into the underlying buffer (which outlives the parse).
+    // The decoder never mutates returned slices, so a view is safe and avoids
+    // an O(n) copy of every byte-string — critical for the multi-MB `pieces`
+    // blob. If a stringEncoding is set the bytes are decoded into a String
+    // (a copy anyway), so the view is purely transient there.
+    var sublist = Uint8List.sublistView(_data!, sep, end);
     var encoder =
         _stringEncoding == null ? null : Encoding.getByName(_stringEncoding);
     return encoder != null ? encoder.decode(sublist) : sublist;
