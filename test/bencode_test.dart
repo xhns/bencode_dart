@@ -181,6 +181,31 @@ void main() {
     });
   });
 
+  group('byte-container String (torrent-stack wire contract)', () {
+    // DHT / peer / tracker code carries infohashes, node ids and tokens as
+    // `String.fromCharCodes(bytes)` — every code unit is a 0..255 byte that
+    // MUST be emitted 1:1. UTF-8 would expand bytes >= 0x80 and break the wire.
+    test('String.fromCharCodes(bytes) is emitted 1:1, not UTF-8 expanded', () {
+      final raw = Uint8List.fromList([0x12, 0x80, 0xff, 0x00, 0xab, 0x7f]);
+      final asString = String.fromCharCodes(raw);
+      final out = encode(asString)!;
+      expect(out, Uint8List.fromList([...utf8.encode('6:'), ...raw]));
+      expect(decode(out), raw); // round-trips to the same bytes
+    });
+    test('20-byte infohash with high bytes keeps length 20', () {
+      final infohash =
+          Uint8List.fromList(List.generate(20, (i) => (i * 17 + 0x80) & 0xff));
+      final out = encode(String.fromCharCodes(infohash))!;
+      expect(out.sublist(0, 3), utf8.encode('20:'));
+      expect(out.sublist(3), infohash);
+    });
+    test('byte-container String inside a map value survives', () {
+      final token = Uint8List.fromList([0x90, 0xa0, 0xb0, 0xc0]);
+      final out = encode({'token': String.fromCharCodes(token)})!;
+      expect(decode(out, stringEncoding: null), {'token': token});
+    });
+  });
+
   group('binary safety (non-ASCII / non-UTF-8 bytes)', () {
     test('arbitrary bytes survive a round-trip as a byte string', () {
       final raw = Uint8List.fromList([0x00, 0xff, 0x80, 0x7f, 0xab]);

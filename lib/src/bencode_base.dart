@@ -83,11 +83,20 @@ class _Encode {
   }
 
   void string(buffers, String data) {
-    // Encode the string as UTF-8 so the length prefix matches the emitted
-    // bytes. Using `codeUnits` here corrupted any non-ASCII string (e.g. it
-    // truncated each UTF-16 code unit to a single byte and produced a wrong
-    // length prefix), which made decoding such payloads throw.
-    var bytes = Uint8List.fromList(utf8.encode(data));
+    // bencode strings are *byte* strings. The whole torrent stack (DHT, peer
+    // wire, trackers) carries binary data — infohashes, node ids, tokens,
+    // compact peer/node info — as a Dart String built with
+    // `String.fromCharCodes(bytes)`, where every code unit is a 0..255 byte.
+    // Such strings MUST be emitted 1:1 (latin1): encoding them as UTF-8 would
+    // expand every byte >= 0x80 into two bytes (e.g. 0x80 -> 0xC2 0x80), so a
+    // 6-byte compact address would become 7 — silently corrupting the wire
+    // protocol. So: when all code units fit in a byte they are written
+    // verbatim; genuine Unicode text (any code unit > 0xFF) is UTF-8 encoded so
+    // it is not truncated. For full control over the bytes pass a `Uint8List`.
+    final isByteString = data.codeUnits.every((u) => u <= 0xFF);
+    final bytes = isByteString
+        ? Uint8List.fromList(data.codeUnits)
+        : Uint8List.fromList(utf8.encode(data));
     buffers.add(Uint8List.fromList(utf8.encode('${bytes.length}:')));
     buffers.add(bytes);
   }
