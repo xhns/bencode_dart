@@ -13,8 +13,8 @@ Uint8List? encode(dynamic data, [dynamic buffer, int offset=0]) {
 class _Encode {
   int bytes = -1;
   bool floatConversionDetected = false;
-  final _data;
-  final _buffer;
+  final dynamic _data;
+  final dynamic _buffer;
   final int _offset;
 
   var buffE = Uint8List.fromList(utf8.encode('e')); // Buffer.from('e');
@@ -83,8 +83,13 @@ class _Encode {
   }
 
   void string(buffers, String data) {
-    var bytesLength = Uint8List.fromList(data.codeUnits).lengthInBytes;
-    buffers.add(Uint8List.fromList('${bytesLength}:${data}'.codeUnits));
+    // Encode the string as UTF-8 so the length prefix matches the emitted
+    // bytes. Using `codeUnits` here corrupted any non-ASCII string (e.g. it
+    // truncated each UTF-16 code unit to a single byte and produced a wrong
+    // length prefix), which made decoding such payloads throw.
+    var bytes = Uint8List.fromList(utf8.encode(data));
+    buffers.add(Uint8List.fromList(utf8.encode('${bytes.length}:')));
+    buffers.add(bytes);
   }
 
   void number(buffers, data) {
@@ -95,7 +100,7 @@ class _Encode {
     buffers.add(buffD);
 
     var j = 0;
-    var k;
+    dynamic k;
     var keys = (data as Map).keys.toList()..sort();
     var kl = keys.length;
 
@@ -139,11 +144,11 @@ dynamic decode(Uint8List? data, {int? start, int? end, String? stringEncoding}) 
 }
 
 class _Decode {
-  static const int INTEGER_START = 0x69; // 'i'
-  static const int STRING_DELIM = 0x3A; // ':'
-  static const int DICTIONARY_START = 0x64; // 'd'
-  static const int LIST_START = 0x6C; // 'l'
-  static const int END_OF_TYPE = 0x65; // 'e'
+  static const int integerStart = 0x69; // 'i'
+  static const int stringDelim = 0x3A; // ':'
+  static const int dictionaryStart = 0x64; // 'd'
+  static const int listStart = 0x6C; // 'l'
+  static const int endOfType = 0x65; // 'e'
 
   int _position = 0;
   String? _stringEncoding;
@@ -193,11 +198,11 @@ class _Decode {
   dynamic next() {
     if (_data == null || _data!.isEmpty) return null;
     switch (_data![_position]) {
-      case DICTIONARY_START:
+      case dictionaryStart:
         return dictionary();
-      case LIST_START:
+      case listStart:
         return list();
-      case INTEGER_START:
+      case integerStart:
         return integer();
       default:
         return buffer();
@@ -222,7 +227,7 @@ class _Decode {
 
     var dict = <String, dynamic>{};
 
-    while (_data![_position] != END_OF_TYPE) {
+    while (_data![_position] != endOfType) {
       var keyBuffer = buffer();
       // 这里要注意，有时候返回的key字符串用utf-8解析是会出错的
       // 比如访问某infohash是利用latin1编码的，这里用utf-8解码就会出错
@@ -247,7 +252,7 @@ class _Decode {
 
     var lst = [];
 
-    while (_data![_position] != END_OF_TYPE) {
+    while (_data![_position] != endOfType) {
       lst.add(next());
     }
 
@@ -257,7 +262,7 @@ class _Decode {
   }
 
   int integer() {
-    var end = find(END_OF_TYPE);
+    var end = find(endOfType);
     var number = getIntFromBuffer(_data!, _position + 1, end);
 
     _position += end + 1 - _position;
@@ -266,7 +271,7 @@ class _Decode {
   }
 
   dynamic buffer() {
-    var sep = find(STRING_DELIM);
+    var sep = find(stringDelim);
     var length = getIntFromBuffer(_data!, _position, sep);
     var end = ++sep + length;
 
