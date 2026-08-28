@@ -246,7 +246,7 @@ void main() {
       expect(() => decode(bytes('i42')), throwsException);
     });
     test('truncated byte string throws', () {
-      expect(() => decode(bytes('5:ab')), throwsA(isA<Error>()));
+      expect(() => decode(bytes('5:ab')), throwsA(isA<FormatException>()));
     });
     test('garbage / missing delimiter throws', () {
       expect(() => decode(bytes('x')), throwsException);
