@@ -323,7 +323,15 @@ class _Decode {
   dynamic buffer() {
     var sep = find(stringDelim);
     var length = getIntFromBuffer(_data!, _position, sep);
+    if (length < 0) {
+      throw FormatException(
+          'Invalid data: negative byte-string length $length at $sep');
+    }
     var end = ++sep + length;
+    if (end > _end) {
+      throw FormatException('truncated bencode string at $sep: declared '
+          '$length bytes, only ${_end - sep} remain');
+    }
 
     _position = end;
     // Zero-copy view into the underlying buffer (which outlives the parse).

@@ -18,22 +18,21 @@ import 'package:test/test.dart';
 /// hashes — i.e. the *declared* length is internally consistent with the
 /// rest of the torrent, not itself corrupt), but only 14831 bytes remain in
 /// the buffer after the length prefix. This is NOT a bencode_dart bug in the
-/// sense of "wrong decode" — decoding truncated input SHOULD fail. It IS a
+/// sense of "wrong decode" — decoding truncated input SHOULD fail. It WAS a
 /// bencode_dart robustness/ergonomics defect: `_Decode.buffer()`
-/// (lib/src/bencode_base.dart) computes `end = ++sep + length` and hands it
-/// straight to `Uint8List.sublistView(_data, sep, end)` (line 334) with no
-/// bounds check against the buffer/slice end. That makes `sublistView` throw
-/// a raw `RangeError` (a Dart `Error`, not `Exception`) with a low-level,
+/// (lib/src/bencode_base.dart) computed `end = ++sep + length` and handed it
+/// straight to `Uint8List.sublistView(_data, sep, end)` with no bounds check
+/// against the buffer/slice end. That made `sublistView` throw a raw
+/// `RangeError` (a Dart `Error`, not `Exception`) with a low-level,
 /// caller-unfriendly message, instead of the descriptive, catchable decode
 /// exception this file uses everywhere else for malformed input (see
 /// `find()` and the depth guards in `dictionary()`/`list()`, which throw
 /// plain `Exception('Invalid data: ...')`).
 ///
-/// The existing test in bencode_test.dart ("truncated byte string throws")
-/// already documents+accepts today's behavior (`throwsA(isA<Error>())`).
-/// The tests below are RED on purpose: they assert the behavior a caller
-/// actually wants (a descriptive, catchable decode error identifying the
-/// truncated field), which the current implementation does not provide.
+/// `buffer()` now bounds-checks `end` against `_end` before slicing and
+/// throws a `FormatException` naming the truncated field. These tests are
+/// GREEN: they assert the fixed behavior (a descriptive, catchable decode
+/// error) that a caller actually wants.
 void main() {
   group('truncated bencode string — desired vs. actual (href 6707770)', () {
     test('minimal synthetic repro: declared string length overruns buffer', () {
@@ -43,23 +42,14 @@ void main() {
       final data = Uint8List.fromList(
           utf8.encode('d4:infod6:pieces40:1234567890ee'));
 
-      // What actually happens today: an uncaught, low-level RangeError.
-      expect(() => decode(data), throwsA(isA<RangeError>()));
-
-      // What SHOULD happen: a descriptive, catchable decode exception that
-      // names the problem, so callers (torrent_model/torrent_task/app) can
-      // tell "malformed/corrupt input" apart from an internal bug and log
-      // something a human can act on. This is the fix being proposed —
-      // currently FAILS.
+      // A descriptive, catchable decode exception that names the problem,
+      // so callers (torrent_model/torrent_task/app) can tell
+      // "malformed/corrupt input" apart from an internal bug and log
+      // something a human can act on.
       expect(
         () => decode(data),
         throwsA(isA<FormatException>()
             .having((e) => e.message, 'message', contains('truncated'))),
-        reason: 'bencode_dart currently throws Uint8List RangeError from '
-            'Uint8List.sublistView inside _Decode.buffer() '
-            '(lib/src/bencode_base.dart) instead of a descriptive, '
-            'catchable decode exception. Add a bounds check before the '
-            'sublistView call: if (end > _end) throw FormatException(...).',
       );
     });
 
@@ -79,23 +69,12 @@ void main() {
               'of diagnosis (Content-Length matched — not a download '
               'truncation).');
 
-      // Today: raw RangeError, same numbers as the user-reported crash.
-      expect(
-        () => decode(bytes),
-        throwsA(isA<RangeError>().having(
-          (e) => e.toString(),
-          'toString()',
-          allOf(contains('1431'), contains('16262'), contains('34851')),
-        )),
-      );
-
-      // Desired: a descriptive decode exception instead — currently FAILS.
+      // A descriptive decode exception instead of the raw RangeError the
+      // production crash used to surface.
       expect(
         () => decode(bytes),
         throwsA(isA<FormatException>()
             .having((e) => e.message, 'message', contains('truncated'))),
-        reason: 'Same fix as above: bound-check `end` against the buffer '
-            'in _Decode.buffer() before slicing.',
       );
     });
   });
